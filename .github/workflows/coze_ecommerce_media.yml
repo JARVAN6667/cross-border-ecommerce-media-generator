@@ -1,0 +1,121 @@
+name: 专业跨境电商9图+详情页自动生成系统
+on:
+  workflow_dispatch:
+    inputs:
+      product_name:
+        required: true
+        type: string
+        description: 产品标准英文名称
+      product_image:
+        required: true
+        type: string
+        description: 产品高清原图公开直链
+      core_sell_points:
+        required: true
+        type: string
+        description: 产品核心卖点（英文带数据，逗号分隔）
+      target_market:
+        required: true
+        type: choice
+        options:
+          - North America
+          - Europe
+          - Southeast Asia
+        default: North America
+        description: 目标销售市场
+      target_platform:
+        required: true
+        type: string
+        description: 目标平台（Amazon/TikTok/Meta）
+      brand_tone:
+        required: true
+        type: string
+        description: 品牌视觉调性（英文）
+      feedback_data:
+        required: false
+        type: string
+        description: 上批素材投放反馈数据（用于迭代学习）
+
+jobs:
+  generate_professional_media:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 安装依赖工具
+        run: |
+          sudo apt update
+          sudo apt install -y curl jq
+
+      - name: 调用Coze专业工作流API
+        id: coze_api_call
+        run: |
+          REQUEST_BODY=$(jq -n \
+            --arg name "${{ github.event.inputs.product_name }}" \
+            --arg image "${{ github.event.inputs.product_image }}" \
+            --arg points "${{ github.event.inputs.core_sell_points }}" \
+            --arg market "${{ github.event.inputs.target_market }}" \
+            --arg platform "${{ github.event.inputs.target_platform }}" \
+            --arg tone "${{ github.event.inputs.brand_tone }}" \
+            --arg feedback "${{ github.event.inputs.feedback_data }}" \
+            '{
+              "workflow_id": "${{ secrets.COZE_WORKFLOW_ID }}",
+              "input": {
+                "product_name": $name,
+                "product_image": $image,
+                "core_sell_points": $points,
+                "target_market": $market,
+                "target_platform": $platform,
+                "brand_tone": $tone,
+                "feedback_data": $feedback
+              }
+            }')
+
+          API_RESPONSE=$(curl -s -X POST "https://api.coze.cn/v1/workflow/run" \
+            -H "Authorization: Bearer ${{ secrets.COZE_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d "$REQUEST_BODY")
+
+          echo "media_report=$(echo "$API_RESPONSE" | jq -r '.output.full_media_report')" >> $GITHUB_OUTPUT
+          echo "seo_title=$(echo "$API_RESPONSE" | jq -r '.output.seo_title')" >> $GITHUB_OUTPUT
+          echo "five_points=$(echo "$API_RESPONSE" | jq -r '.output.five_points')" >> $GITHUB_OUTPUT
+          echo "a_plus_content=$(echo "$API_RESPONSE" | jq -r '.output.a_plus_content')" >> $GITHUB_OUTPUT
+
+          for i in {1..9}; do
+            echo "image_${i}_url=$(echo "$API_RESPONSE" | jq -r '.output.final_image_'"${i}"'_url')" >> $GITHUB_OUTPUT
+          done
+
+      - name: 生成标准化素材归档报告
+        run: |
+          PRODUCT_DIR="./products/${{ github.event.inputs.product_name }}_$(date +%Y%m%d_%H%M%S)"
+          mkdir -p "$PRODUCT_DIR"
+
+          cat > "$PRODUCT_DIR/full_media_report.md" << EOF
+          ${{ steps.coze_api_call.outputs.media_report }}
+          EOF
+
+          cat > "$PRODUCT_DIR/amazon_listing_content.md" << EOF
+          # SEO标题
+          ${{ steps.coze_api_call.outputs.seo_title }}
+
+          # 五点描述
+          ${{ steps.coze_api_call.outputs.five_points }}
+
+          # A+详情页完整内容
+          ${{ steps.coze_api_call.outputs.a_plus_content }}
+          EOF
+
+          git config --global user.name "GitHub Actions"
+          git config --global user.email "actions@github.com"
+          git add "$PRODUCT_DIR"
+          git commit -m "归档${{ github.event.inputs.product_name }}广告级素材"
+          git push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 上传素材包到制品
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.inputs.product_name }}_广告级素材包
+          path: ./products/${{ github.event.inputs.product_name }}_*
